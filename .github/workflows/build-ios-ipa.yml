@@ -5,10 +5,11 @@ on:
   push:
     paths:
       - 'ios-app/**'
+      - '.github/workflows/build-ios-ipa.yml'
 
 jobs:
   build-ios:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,6 +31,7 @@ jobs:
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
             CONFIGURATION_BUILD_DIR="$PWD/build" \
             build
 
