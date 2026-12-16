@@ -1,0 +1,24 @@
+name: MbappePing
+options:
+  bundleIdPrefix: com.mbappeping
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  MbappePing:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mbappeping.ios
+        INFOPLIST_KEY_CFBundleDisplayName: Mbappe Ping
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: 5.0
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO

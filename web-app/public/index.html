@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#0b0d14" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Mbappé Ping" />
+  <title>Mbappé Ping</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="assets/icon-192.png" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="assets/icon-192.png" alt="Mbappé" class="brand-avatar" />
+        <div>
+          <h1>Mbappé Ping</h1>
+          <p class="subtitle">Instant phone-to-phone popup</p>
+        </div>
+      </div>
+      <div id="status-pill" class="status-pill offline">
+        <span class="dot"></span>
+        <span id="status-text">Not paired</span>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- Primary Trigger Section -->
+      <section class="hero-card">
+        <div class="presence-bar">
+          <span id="room-badge" class="room-badge">Room: not set</span>
+          <span id="presence-text" class="presence-text">Enter a room code below</span>
+        </div>
+
+        <button id="send-btn" class="send-btn" type="button" disabled>
+          <span class="send-btn-ring"></span>
+          <img src="assets/mbappe.jpg" alt="Mbappé preview" class="send-btn-thumb" />
+          <span class="send-btn-label">SEND TO FRIEND</span>
+          <span class="send-btn-sub">Tap to pop up image</span>
+        </button>
+
+        <div id="feedback-msg" class="feedback-msg" aria-live="polite"></div>
+
+        <div class="secondary-actions">
+          <button id="test-popup-btn" class="btn-secondary" type="button">
+            Test Popup Here
+          </button>
+          <button id="copy-link-btn" class="btn-secondary" type="button">
+            Copy Invite Link
+          </button>
+        </div>
+      </section>
+
+      <!-- Pairing Card -->
+      <section class="card">
+        <h2>Pair With Your Friend</h2>
+        <p class="card-hint">
+          Enter the exact same secret room code on both phones (works over 4G/5G &amp; Wi-Fi anywhere, no VPN).
+        </p>
+
+        <div class="field-group">
+          <label for="name-input">Your Name</label>
+          <input id="name-input" type="text" maxlength="24" placeholder="e.g. Ahmet" autocomplete="off" />
+        </div>
+
+        <div class="field-group">
+          <label for="room-input">Shared Room Code</label>
+          <div class="input-row">
+            <input id="room-input" type="text" maxlength="48" placeholder="e.g. balikesir-ankara-99" autocomplete="off" autocapitalize="none" />
+            <button id="random-room-btn" class="btn-ghost" type="button" title="Generate random room">Random</button>
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="mode-select">Connection Relay</label>
+          <select id="mode-select">
+            <option value="server">App Server (Live + iPhone Background Push)</option>
+            <option value="ntfy">Direct ntfy.sh Relay (Zero-Server, pairs with Android Overlay APK)</option>
+          </select>
+        </div>
+
+        <button id="connect-btn" class="btn-primary" type="button">
+          Save &amp; Connect
+        </button>
+      </section>
+
+      <!-- Background Push Alerts Card -->
+      <section class="card" id="push-card">
+        <h2>Background Alerts (iPhone &amp; Android)</h2>
+        <p id="push-desc" class="card-hint">
+          Enable notifications so your phone pops an alert over other apps even when this app is closed.
+        </p>
+
+        <div id="ios-install-hint" class="info-banner hidden">
+          <strong>On iPhone:</strong> Tap Safari's <strong>Share</strong> button, then tap
+          <strong>Add to Home Screen</strong>. Open the app from your Home Screen to turn on background push alerts.
+        </div>
+
+        <div class="push-row">
+          <button id="enable-push-btn" class="btn-primary" type="button">
+            Enable Background Push Alerts
+          </button>
+          <span id="push-status-text" class="push-status">Off</span>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- 100% Full-Screen Closable Mbappé Popup -->
+  <div id="mbappe-overlay" class="mbappe-overlay hidden" role="dialog" aria-modal="true" aria-label="Mbappé Popup">
+    <div class="overlay-top-bar">
+      <div id="overlay-sender" class="overlay-sender">From Your Friend</div>
+      <button id="overlay-close-top" class="overlay-close-x" type="button" aria-label="Close image">✕</button>
+    </div>
+
+    <div class="overlay-image-stage">
+      <img id="overlay-image" src="assets/mbappe.jpg" alt="Mbappé 9.9 Rating" class="overlay-image" />
+    </div>
+
+    <div class="overlay-bottom-bar">
+      <button id="overlay-close-bottom" class="overlay-close-btn" type="button">
+        Close
+      </button>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

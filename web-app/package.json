@@ -1,0 +1,13 @@
+{
+  "name": "mbappe-ping-web",
+  "version": "1.0.0",
+  "description": "Cross-platform Android & iPhone instant image popup app with Web Push and real-time SSE",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

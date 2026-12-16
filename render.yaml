@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: mbappe-ping
+    runtime: node
+    rootDir: web-app
+    buildCommand: ""
+    startCommand: node server.js
+    plan: free
+    healthCheckPath: /api/health

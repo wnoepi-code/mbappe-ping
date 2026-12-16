@@ -1,0 +1,8 @@
+.android-sdk/
+android-app/local.properties
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+MbappePing.apk
+web-app/data/
+.DS_Store
