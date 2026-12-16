@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE_NAME = 'mbappe-ping-v2';
+const CACHE_NAME = 'mbappe-ping-v3';
 const ASSETS_TO_CACHE = [
   './',
   'index.html',
@@ -31,14 +31,25 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/')) {
-    return; // Never cache live API / SSE calls
+  if (url.origin !== self.location.origin || url.pathname.startsWith('/api/')) {
+    return; // Never intercept cross-origin ntfy.sh or live API / SSE calls
   }
+  const isImage = url.pathname.includes('/assets/');
+  if (isImage) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => cached || fetch(event.request))
+    );
+    return;
+  }
+  // Network-first for HTML/JS/CSS so updates land immediately on iPhone
   event.respondWith(
-    caches.match(event.request).then((cached) => {
-      if (cached) return cached;
-      return fetch(event.request).catch(() => caches.match('/index.html'));
-    })
+    fetch(event.request)
+      .then((res) => {
+        const copy = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        return res;
+      })
+      .catch(() => caches.match(event.request).then((cached) => cached || caches.match('index.html')))
   );
 });
 

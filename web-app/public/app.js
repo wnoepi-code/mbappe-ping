@@ -68,14 +68,34 @@
   const deviceId = getOrCreateDeviceId();
   let eventSource = null;
   let reconnectTimer = null;
+  let watchdogTimer = null;
+  let lastActivityAt = Date.now();
   let swRegistration = null;
   let lastPopupTs = 0;
+  const seenMsgIds = new Set();
 
   const state = {
     name: localStorage.getItem('mbappe_name') || '',
     room: localStorage.getItem('mbappe_room') || '',
-    mode: localStorage.getItem('mbappe_mode') || 'server'
+    mode: localStorage.getItem('mbappe_mode') || 'ntfy'
   };
+
+  function getLastSeenSec(room) {
+    const raw = Number(localStorage.getItem(`mbappe_last_sec_${room}`) || '0');
+    const nowSec = Math.floor(Date.now() / 1000);
+    // Only replay missed pings from the last 5 minutes (not ancient history)
+    if (!raw || nowSec - raw > 300) {
+      return nowSec;
+    }
+    return raw;
+  }
+
+  function markLastSeenSec(room, sec) {
+    const current = Number(localStorage.getItem(`mbappe_last_sec_${room}`) || '0');
+    if (sec > current) {
+      localStorage.setItem(`mbappe_last_sec_${room}`, String(sec));
+    }
+  }
 
   // Preload image into memory so popup renders instantly with zero flicker
   const preloadedImg = new Image();
@@ -116,7 +136,7 @@
 
   function showMbappePopup(senderName = 'Your Friend') {
     const now = Date.now();
-    if (now - lastPopupTs < 350) return; // Dedupe simultaneous SSE + SW postMessage
+    if (now - lastPopupTs < 350) return;
     lastPopupTs = now;
 
     els.overlaySender.textContent = `${senderName} sent Mbappé!`;
@@ -139,10 +159,26 @@
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
+    if (watchdogTimer) {
+      clearInterval(watchdogTimer);
+      watchdogTimer = null;
+    }
     if (eventSource) {
       eventSource.close();
       eventSource = null;
     }
+  }
+
+  function startWatchdog() {
+    if (watchdogTimer) clearInterval(watchdogTimer);
+    lastActivityAt = Date.now();
+    // ntfy sends keepalive every ~45s, app server every 25s; reconnect if silent > 70s
+    watchdogTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (Date.now() - lastActivityAt > 70000) {
+        connectStream();
+      }
+    }, 15000);
   }
 
   function connectStream() {
@@ -159,20 +195,34 @@
     els.roomBadge.textContent = `Room: ${room}`;
     els.sendBtn.disabled = false;
     setStatus('connecting', 'Connecting...');
+    startWatchdog();
 
     if (state.mode === 'ntfy') {
       const topic = `${NTFY_TOPIC_PREFIX}${room}`;
-      const sseUrl = `${NTFY_BASE}/${encodeURIComponent(topic)}/sse`;
+      const sinceSec = getLastSeenSec(room);
+      const sseUrl = `${NTFY_BASE}/${encodeURIComponent(topic)}/sse?since=${sinceSec}`;
       els.presenceText.textContent = `ntfy topic: ${topic}`;
 
       eventSource = new EventSource(sseUrl);
       eventSource.onopen = () => {
+        lastActivityAt = Date.now();
         setStatus('online', 'Live (ntfy)');
       };
-      eventSource.onmessage = (evt) => {
+
+      const handleNtfyEvent = (evt) => {
+        lastActivityAt = Date.now();
         try {
           const outer = JSON.parse(evt.data);
+          if (outer.event === 'open' || outer.event === 'keepalive') {
+            setStatus('online', 'Live (ntfy)');
+            return;
+          }
           if (outer.event !== 'message' || !outer.message) return;
+
+          if (outer.id && seenMsgIds.has(outer.id)) return;
+          if (outer.id) seenMsgIds.add(outer.id);
+          if (outer.time) markLastSeenSec(room, Number(outer.time) + 1);
+
           let payload;
           try {
             payload = JSON.parse(outer.message);
@@ -185,15 +235,23 @@
           // ignore malformed messages
         }
       };
+
+      eventSource.onmessage = handleNtfyEvent;
+      eventSource.addEventListener('open', handleNtfyEvent);
+      eventSource.addEventListener('keepalive', () => {
+        lastActivityAt = Date.now();
+        setStatus('online', 'Live (ntfy)');
+      });
+
       eventSource.onerror = () => {
         setStatus('connecting', 'Reconnecting...');
         disconnectStream();
-        reconnectTimer = setTimeout(connectStream, 3000);
+        reconnectTimer = setTimeout(connectStream, 2000);
       };
       return;
     }
 
-    // Default: App Server Mode (Live SSE + Web Push)
+    // App Server Mode (Live SSE + Web Push)
     const params = new URLSearchParams({
       room,
       deviceId,
@@ -202,10 +260,16 @@
     eventSource = new EventSource(`/api/events?${params.toString()}`);
 
     eventSource.addEventListener('connected', () => {
+      lastActivityAt = Date.now();
       setStatus('online', 'Live Connected');
     });
 
+    eventSource.addEventListener('heartbeat', () => {
+      lastActivityAt = Date.now();
+    });
+
     eventSource.addEventListener('presence', (evt) => {
+      lastActivityAt = Date.now();
       try {
         const data = JSON.parse(evt.data);
         const count = data.onlineCount || 1;
@@ -215,6 +279,7 @@
     });
 
     eventSource.addEventListener('ping', (evt) => {
+      lastActivityAt = Date.now();
       try {
         const data = JSON.parse(evt.data);
         if (data.senderId === deviceId) return;
@@ -225,7 +290,7 @@
     eventSource.onerror = () => {
       setStatus('connecting', 'Reconnecting...');
       disconnectStream();
-      reconnectTimer = setTimeout(connectStream, 2500);
+      reconnectTimer = setTimeout(connectStream, 2000);
     };
   }
 
@@ -243,17 +308,20 @@
     try {
       if (state.mode === 'ntfy') {
         const topic = `${NTFY_TOPIC_PREFIX}${room}`;
-        const body = JSON.stringify({
+        const payload = JSON.stringify({
           type: 'mbappe_ping',
           senderId: deviceId,
           senderName,
           ts: Date.now()
         });
-        const headers = {
-          Title: `${senderName} sent Mbappé!`,
-          Priority: 'urgent',
-          Tags: 'soccer,rotating_light'
-        };
+
+        // Pass all ntfy metadata via UTF-8 URL query params with ZERO custom headers!
+        // This avoids Safari TypeError on non-ASCII characters (é, Turkish letters) AND avoids slow CORS preflight.
+        const query = new URLSearchParams({
+          title: `${senderName} sent Mbappe!`,
+          priority: 'urgent',
+          tags: 'soccer,rotating_light'
+        });
         if (window.location.protocol === 'https:') {
           const baseUrl = new URL('./', window.location.href);
           const imgUrl = new URL('assets/mbappe.jpg', baseUrl).toString();
@@ -262,16 +330,21 @@
           clickUrl.searchParams.set('mode', 'ntfy');
           clickUrl.searchParams.set('popup', '1');
           clickUrl.searchParams.set('from', senderName);
-          headers.Attach = imgUrl;
-          headers.Click = clickUrl.toString();
+          query.set('attach', imgUrl);
+          query.set('click', clickUrl.toString());
         }
-        const res = await fetch(`${NTFY_BASE}/${encodeURIComponent(topic)}`, {
+
+        const postUrl = `${NTFY_BASE}/${encodeURIComponent(topic)}?${query.toString()}`;
+        const res = await fetch(postUrl, {
           method: 'POST',
-          headers,
-          body
+          headers: {
+            'Content-Type': 'text/plain;charset=UTF-8'
+          },
+          body: payload
         });
         if (!res.ok) throw new Error(`Relay error ${res.status}`);
-        setFeedback(`Sent! (ntfy topic: ${topic})`);
+        markLastSeenSec(room, Math.floor(Date.now() / 1000) + 1);
+        setFeedback('Sent! Your friend’s phone is popping up now.');
         return;
       }
 
@@ -329,6 +402,15 @@
       els.iosInstallHint.classList.add('hidden');
     }
 
+    if (state.mode === 'ntfy') {
+      const room = normalizeRoom(state.room);
+      const topic = room ? `${NTFY_TOPIC_PREFIX}${room}` : `${NTFY_TOPIC_PREFIX}<your-room>`;
+      els.pushStatusText.textContent = 'Use ntfy app';
+      els.enablePushBtn.textContent = `Copy iPhone ntfy Topic (${topic})`;
+      els.enablePushBtn.disabled = false;
+      return;
+    }
+
     if (!('PushManager' in window) || !('Notification' in window)) {
       els.pushStatusText.textContent = 'Unavailable';
       els.enablePushBtn.disabled = true;
@@ -352,13 +434,21 @@
   async function enableBackgroundPush() {
     const room = normalizeRoom(state.room);
     if (!room) {
-      setFeedback('Enter and save a Room Code before enabling background push.');
+      setFeedback('Enter and save a Room Code first.');
       return;
     }
-    if (state.mode !== 'server') {
-      setFeedback('Switch Connection Relay to "App Server" to use iPhone/Android Web Push.');
+
+    if (state.mode === 'ntfy') {
+      const topic = `${NTFY_TOPIC_PREFIX}${room}`;
+      try {
+        await navigator.clipboard.writeText(topic);
+        setFeedback(`Copied "${topic}"! Paste it in the free ntfy App Store app for instant iPhone background alerts.`);
+      } catch {
+        window.prompt('Copy this topic into the free ntfy App Store app:', topic);
+      }
       return;
     }
+
     if (!swRegistration) {
       setFeedback('Service worker not ready yet. Reload once and try again.');
       return;
@@ -414,25 +504,9 @@
     localStorage.setItem('mbappe_mode', state.mode);
 
     connectStream();
+    refreshPushUiState();
     if (state.room) {
       setFeedback(`Connected to room "${state.room}". Share this exact code with your friend!`);
-      // If push was already granted, re-sync room association silently
-      if (state.mode === 'server' && swRegistration && Notification.permission === 'granted') {
-        swRegistration.pushManager.getSubscription().then((sub) => {
-          if (sub) {
-            fetch('/api/subscribe', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                room: state.room,
-                deviceId,
-                name: state.name || 'Friend',
-                subscription: sub.toJSON()
-              })
-            }).catch(() => {});
-          }
-        });
-      }
     }
   }
 
@@ -471,6 +545,19 @@
     if (e.key === 'Escape') hideMbappePopup();
   });
 
+  // Immediately reconnect & replay missed pings when iPhone returns from background or regains signal!
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.room) {
+      connectStream();
+    }
+  });
+  window.addEventListener('pageshow', () => {
+    if (state.room) connectStream();
+  });
+  window.addEventListener('online', () => {
+    if (state.room) connectStream();
+  });
+
   // Read URL params (invite link or push notification click ?popup=1)
   const urlParams = new URLSearchParams(window.location.search);
   const urlRoom = normalizeRoom(urlParams.get('room'));
@@ -488,19 +575,20 @@
   els.roomInput.value = state.room;
   els.modeSelect.value = state.mode;
 
-  // Auto-detect static hosting (e.g. GitHub Pages / Cloudflare Pages): switch to zero-server ntfy mode automatically
+  // Auto-detect static hosting (e.g. GitHub Pages): use zero-server ntfy mode automatically
   async function initApp() {
     if (!localStorage.getItem('mbappe_mode') && !urlMode) {
       try {
         const res = await fetch('/api/health', { cache: 'no-store' });
-        if (!res.ok) throw new Error('No backend');
+        state.mode = res.ok ? 'server' : 'ntfy';
       } catch {
         state.mode = 'ntfy';
-        els.modeSelect.value = 'ntfy';
       }
+      els.modeSelect.value = state.mode;
     }
     registerServiceWorker();
     connectStream();
+    refreshPushUiState();
   }
 
   initApp();
@@ -509,7 +597,6 @@
   if (urlParams.get('popup') === '1') {
     const from = urlParams.get('from') || 'Your Friend';
     showMbappePopup(from);
-    // Clean URL so refreshing doesn't re-trigger
     const cleanUrl = new URL(window.location.href);
     cleanUrl.searchParams.delete('popup');
     cleanUrl.searchParams.delete('from');

@@ -10,6 +10,7 @@ import java.net.URLEncoder
 object PingClient {
     const val NTFY_BASE = "https://ntfy.sh"
     const val NTFY_TOPIC_PREFIX = "mbappe-ping-v1-"
+    private const val WEB_APP_BASE = "https://wnoepi-code.github.io/mbappe-ping"
 
     data class SendResult(val ok: Boolean, val message: String)
 
@@ -60,16 +61,18 @@ object PingClient {
                 }
             } else {
                 val topic = URLEncoder.encode("$NTFY_TOPIC_PREFIX$room", "UTF-8")
-                val endpoint = "$NTFY_BASE/$topic"
+                val encTitle = URLEncoder.encode("$senderName sent Mbappe!", "UTF-8")
+                val encAttach = URLEncoder.encode("$WEB_APP_BASE/assets/mbappe.jpg", "UTF-8")
+                val clickTarget = "$WEB_APP_BASE/?room=${URLEncoder.encode(room, "UTF-8")}&mode=ntfy&popup=1&from=${URLEncoder.encode(senderName, "UTF-8")}"
+                val encClick = URLEncoder.encode(clickTarget, "UTF-8")
+
+                val endpoint = "$NTFY_BASE/$topic?title=$encTitle&priority=urgent&tags=soccer,rotating_light&attach=$encAttach&click=$encClick"
                 val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 10_000
                     readTimeout = 10_000
                     doOutput = true
-                    setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                    setRequestProperty("Title", "$senderName sent Mbappé!")
-                    setRequestProperty("Priority", "urgent")
-                    setRequestProperty("Tags", "soccer,rotating_light")
+                    setRequestProperty("Content-Type", "text/plain; charset=utf-8")
                 }
                 val payload = JSONObject().apply {
                     put("type", "mbappe_ping")
@@ -83,9 +86,9 @@ object PingClient {
                 val code = conn.responseCode
                 conn.disconnect()
                 if (code in 200..299) {
-                    SendResult(true, "Sent via ntfy.sh relay!")
+                    SendResult(true, "Sent! Your friend's phone is alerting now.")
                 } else {
-                    SendResult(false, "ntfy relay error ($code)")
+                    SendResult(false, "Relay error ($code)")
                 }
             }
         } catch (e: Exception) {

@@ -8,6 +8,10 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -17,7 +21,9 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 class PingListenerService : Service() {
 
@@ -43,15 +49,20 @@ class PingListenerService : Service() {
     }
 
     private val shouldStop = AtomicBoolean(false)
+    private val lastSeenSec = AtomicLong(System.currentTimeMillis() / 1000L)
+    private val seenIds = Collections.synchronizedSet(HashSet<String>())
+
     @Volatile
     private var activeConnection: HttpURLConnection? = null
     private var workerThread: Thread? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        registerNetworkMonitor()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -74,12 +85,44 @@ class PingListenerService : Service() {
     override fun onDestroy() {
         shouldStop.set(true)
         isRunning.set(false)
+        unregisterNetworkMonitor()
         try {
             activeConnection?.disconnect()
         } catch (_: Exception) {
         }
         workerThread?.interrupt()
         super.onDestroy()
+    }
+
+    private fun registerNetworkMonitor() {
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    // Force stale socket to reconnect promptly when Wi-Fi / 4G switches
+                    try {
+                        activeConnection?.disconnect()
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            cm.registerNetworkCallback(req, cb)
+            networkCallback = cb
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun unregisterNetworkMonitor() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
     }
 
     private fun restartWorker() {
@@ -90,7 +133,7 @@ class PingListenerService : Service() {
         workerThread?.interrupt()
 
         workerThread = Thread {
-            var backoffMs = 2000L
+            var backoffMs = 1500L
             while (!shouldStop.get() && !Thread.currentThread().isInterrupted) {
                 val room = Prefs.getRoom(this)
                 if (room.isBlank()) {
@@ -104,7 +147,7 @@ class PingListenerService : Service() {
 
                 try {
                     listenSseLoop(room)
-                    backoffMs = 2000L
+                    backoffMs = 1500L
                 } catch (_: InterruptedException) {
                     break
                 } catch (_: Exception) {
@@ -114,7 +157,7 @@ class PingListenerService : Service() {
                     } catch (_: InterruptedException) {
                         break
                     }
-                    backoffMs = (backoffMs * 2).coerceAtMost(12_000L)
+                    backoffMs = (backoffMs * 2).coerceAtMost(8_000L)
                 }
             }
         }.apply {
@@ -136,13 +179,16 @@ class PingListenerService : Service() {
                 "&name=${URLEncoder.encode(name, "UTF-8")}"
         } else {
             val topic = URLEncoder.encode("${PingClient.NTFY_TOPIC_PREFIX}$room", "UTF-8")
-            "${PingClient.NTFY_BASE}/$topic/sse"
+            val nowSec = System.currentTimeMillis() / 1000L
+            val sinceSec = lastSeenSec.get().coerceAtLeast(nowSec - 300L)
+            "${PingClient.NTFY_BASE}/$topic/sse?since=$sinceSec"
         }
 
         val conn = (URL(sseUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             connectTimeout = 15_000
-            readTimeout = 0 // Long-lived SSE stream
+            // ntfy sends keepalive every ~45s; 75s timeout catches dead 4G/Wi-Fi sockets fast!
+            readTimeout = 75_000
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("Cache-Control", "no-cache")
         }
@@ -204,6 +250,13 @@ class PingListenerService : Service() {
             } else {
                 val outer = JSONObject(data)
                 if (outer.optString("event") != "message") return
+                val msgId = outer.optString("id", "")
+                if (msgId.isNotBlank() && !seenIds.add(msgId)) return
+                val msgTime = outer.optLong("time", 0L)
+                if (msgTime > 0L) {
+                    lastSeenSec.set(maxOf(lastSeenSec.get(), msgTime + 1L))
+                }
+
                 val msg = outer.optString("message", "")
                 if (msg.isBlank()) return
                 val inner = runCatching { JSONObject(msg) }.getOrNull()
